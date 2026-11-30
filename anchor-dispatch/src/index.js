@@ -1,24 +1,25 @@
-// Cloudflare Worker: precise daily trigger for the GLM/MiniMax anchor workflow.
+// Cloudflare Worker: precise daily trigger for the GLM anchor workflow.
 //
 // Why: GitHub Actions `schedule` is best-effort and can lag hours (observed
 // 4-8h daily in Nov 2026), so it was removed as a trigger. This Worker fires
 // a workflow_dispatch within seconds of the schedule, and the workflow's own
 // wait-until-anchor step holds until the exact anchor instant.
 //
-// Two providers, two anchor slots each, staggered by 30 min so their 5h
-// windows never expire at the same time (and so MiniMax covers GLM's
-// 14:00-18:00 peak-hour window, where GLM costs 2x credits):
+// Two anchor slots for the GLM Coding Plan:
 //
 //   provider  slot  cron (UTC)   anchor (UTC)  anchor (Beijing)  window
 //   glm       a     30 21 * * *  22:00         06:00             06:00-11:00
-//   minimax   a     00 22 * * *  22:30         06:30             06:30-11:30
 //   glm       b     40 02 * * *  03:10         11:10             11:10-16:10
-//   minimax   b     10 03 * * *  03:40         11:40             11:40-16:40
 //
 // The cron fires 30 min before each anchor. The provider and slot are passed
 // as workflow_dispatch inputs, so the workflow never has to guess which
 // anchor it is serving. The slot is part of the cache-marker key, so a late
 // trigger for one slot can never be mistaken for another.
+//
+// MiniMax was removed from the schedule on 2026-11-30: its runs shared the
+// workflow's concurrency group and kept cancelling the GLM slot-a run
+// (2026-11-27 left GLM's window A unanchored). Git history has that version
+// (commit 4c1b17f) if it is ever wanted back.
 //
 // One-time setup:
 //   1. Create a fine-grained PAT (github.com/settings/personal-access-tokens/new)
@@ -39,9 +40,7 @@ const REF = "main";
 // enough to identify the target unambiguously.
 const TRIGGER_MAP = {
   21: { provider: "glm", slot: "a" }, // 21:30 UTC -> glm slot a (anchor 22:00)
-  22: { provider: "minimax", slot: "a" }, // 22:00 UTC -> minimax slot a (anchor 22:30)
   2: { provider: "glm", slot: "b" }, // 02:40 UTC -> glm slot b (anchor 03:10)
-  3: { provider: "minimax", slot: "b" }, // 03:10 UTC -> minimax slot b (anchor 03:40)
 };
 
 function targetFor(utcHour) {
@@ -51,9 +50,7 @@ function targetFor(utcHour) {
   const minutes = now.getUTCHours() * 60 + now.getUTCMinutes();
   const anchors = [
     { at: 22 * 60, provider: "glm", slot: "a" },
-    { at: 22 * 60 + 30, provider: "minimax", slot: "a" },
     { at: 3 * 60 + 10, provider: "glm", slot: "b" },
-    { at: 3 * 60 + 40, provider: "minimax", slot: "b" },
   ];
   let best = null;
   let bestDist = Infinity;

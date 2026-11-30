@@ -44,7 +44,6 @@ Worker dispatch 自带 3 次重试：若某次 dispatch 已成功但响应丢失
 - 后续任何 run 在干活前先 `actions/cache/restore`（`lookup-only: true`，不下载内容）查这个 key
   - **命中** → 今天这个 slot + provider 已锚定过 → 跳过调用、跳过写标记、跳过发邮件
   - **未命中** → 正常执行
-- GLM 与 MiniMax 各用各的 key（`anchor-glm-*` / `anchor-minimax-*`），互不影响
 - 叠加 `concurrency`（`cancel-in-progress: true`）：晚到的 run 会先取消仍在睡的旧 run
 
 判定用的是「锚定时刻对应的北京日期」，而不是 run 的启动日期——同一天同一 slot 的所有
@@ -63,45 +62,28 @@ Worker dispatch 自带 3 次重试：若某次 dispatch 已成功但响应丢失
 **上午可连续满负荷用 2 小时（10:00–12:10）。** 之后到 16:10 断档——这是 5h 间隔的硬上限，
 上午最多跨 2 个窗口，用不上第 3 个。
 
-## MiniMax 窗口锚定（与 GLM 同一时刻）
+## MiniMax 定时锚定已移除（2026-11-30）
 
-同一 workflow 里有第二个 job `anchor-minimax`，**与 GLM 用同一触发（Cloudflare Worker
-dispatch）、同样的“提前触发 + 睡到锚定整点”等待逻辑**，在两个锚定时刻（06:00 / 11:10）各向
-MiniMax 的 Anthropic 兼容端点发一次最小调用（`ping`），把 MiniMax Coding Plan 的 5h 窗口
-也钉在同样的两个重置点。两个套餐、四个窗口：
+本方案早期版本同时为 **MiniMax M Plan** 维护了一套定时锚定（4 个 target：GLM/MiniMax × slot a/b，
+Worker 4 个 cron 触发）。**现已移除，只保留 GLM 的两个 slot。**
 
-```
-GLM     窗口A 06:00–11:00 │ 窗口B 11:10–16:10
-MiniMax 窗口A 06:00–11:00 │ 窗口B 11:10–16:10
-```
+移除原因：两个 provider 的 run 共用同一个 workflow concurrency 组 `code-plan-anchor`
+（`cancel-in-progress: true`），而 GLM slot a（21:30 触发）与 MiniMax slot a（22:00 触发）
+的 run 在时间上重叠——实测 11-27、11-29 两天的 GLM slot a run 被 MiniMax slot a 的 run 取消：
 
-### 额外要加的 Secrets / Variables
+- **11-27**：`compose-mail` 步骤被 cancel → GLM 额度未消耗 → **窗口 A 当天完全没锚定**
+- **11-29**：`compose-mail` 已完成、marker 已写入，只是发邮件那步被 cancel（额度已消耗，窗口正常）
 
-| 名称 | 类型 | 值 |
-|------|------|-----|
-| `MINIMAX_API_KEY` | Secret | M Plan 订阅 Key（`platform.minimax.cn/console/plan` 获取） |
-| `MINIMAX_BASE_URL` | Variable（可选） | 默认 `https://api.minimax.cn/anthropic`（M Plan 国内站）；国际站用户才改 `https://api.minimax.io/anthropic` |
-| `MINIMAX_MODEL` | Variable（可选） | 默认 `MiniMax-M3.1-Flash`（需声明 1M 上下文时用 `MiniMax-M3.1-Flash[1m]`） |
+删除 MiniMax 后 GLM 两个 run 相隔 4.5 小时以上，不再重叠，concurrency 干扰自然消失。
 
-> M Plan 接入参数已对照官方文档（platform.minimax.cn/docs/m-plan/claude-code）：认证走
-> `Authorization: Bearer`，正好对应 Claude Code 的 `ANTHROPIC_AUTH_TOKEN`，与 GLM 用法一致。
-> ⚠️ 国内 M Plan（`api.minimax.cn`）与国际站（`api.minimax.io`）key 不通用，别混用。
-
-### 与 GLM job 的差异
-
-- MiniMax job 只发最小 `ping` 调用（目的只是消耗一次额度锚定窗口），**不发 Trending 邮件**；
-  想让 MiniMax 也跑 Trending 任务的话，把 `anchor-ping` 步骤的 prompt 换成
-  `$(cat .github/prompts/trending.txt)` 并仿照 GLM job 加 send-mail 步骤即可。
-- 两个 job 各用各的去重标记（`anchor-glm-*` / `anchor-minimax-*`），互不干扰。
-- 验证方式同 GLM：手动触发后看 Actions 日志是否正常返回 `ok`，再到 MiniMax 控制台
-  确认用量扣减、窗口重置时间 ≈ 锚定 + 5h。
+如需恢复：完整实现见 git 历史 commit `4c1b17f`（含 Worker 的 4 个 cron、workflow 的
+`anchor-ping-minimax` 步骤、双 provider 的 marker key）。
 
 ## 部署
 
 1. **新建公开仓库**（public 时 Actions 分钟免费；secrets 不会随代码泄露，安全无虞），把本目录推上去。
 2. 仓库 **Settings → Secrets and variables → Actions → Secrets**，新增：
    - `ZAI_API_KEY` = 你的 Code Plan 套餐 key
-   - `MINIMAX_API_KEY` = 你的 M Plan 订阅 Key（`platform.minimax.cn/console/plan` 获取；不用 MiniMax 可不加）
 3. （可选）同一页 **Variables** 里加：
    - `GLM_MODEL` = `glm-4.6`（模型名，以智谱接入指南为准）
 4. 推送 `.github/workflows/glm-anchor.yml`：唯一触发器是下方部署的 Cloudflare Worker。
@@ -157,8 +139,8 @@ npx wrangler deploy
   `http://localhost:8787/__scheduled?cron=30+21+*+*+*` 可立即触发一次 scheduled 事件。
 
 **验证整条链路**：部署后次日看 GitHub Actions——应出现两个 `workflow_dispatch`
-事件的 run（≈ 北京 05:30 和 10:40，`Anchor time (Beijing)` 分别 ≈ 06:00 / 11:10），
-各含 GLM 与 MiniMax 两个 job；slot a 的 GLM job 会发 Trending 邮件，slot b 只发最小 ping。
+事件的 run（≈ 北京 05:30 和 10:40，`Anchor time (Beijing)` 分别 ≈ 06:00 / 11:10）；
+slot a 会发 Trending 邮件，slot b 只发最小 ping。
 
 ## 关键配置（已对照智谱官方文档）
 
@@ -170,16 +152,6 @@ npx wrangler deploy
 | OpenAI 协议端点（备用） | `https://open.bigmodel.cn/api/coding/paas/v4` |
 
 > ⚠️ 智谱国内开放平台是 `open.bigmodel.cn`，海外 z.ai 是 `api.z.ai`，两者 key/端点不通用，别混用。
-
-MiniMax 侧对应配置（已对照 M Plan 官方文档）：
-
-| 配置项 | 值 |
-|--------|-----|
-| Base URL | `https://api.minimax.cn/anthropic`（M Plan 国内站，默认）/ `https://api.minimax.io/anthropic`（国际站） |
-| 认证 | 环境变量 `ANTHROPIC_AUTH_TOKEN` = M Plan 订阅 Key |
-| 模型名 | `MiniMax-M3.1-Flash`（Go/Explore/Build 三档均可用；1M 上下文用 `MiniMax-M3.1-Flash[1m]`） |
-
-> ⚠️ 国内 M Plan 是 `api.minimax.cn`，国际站是 `api.minimax.io`，两者 key/端点不通用，别混用。
 
 ## 每日任务：GitHub Trending 邮件
 
@@ -242,7 +214,6 @@ MiniMax 侧对应配置（已对照 M Plan 官方文档）：
   `today 22:00` 指向当天晚上而非已过的锚定点，导致傻等 ~21h 直到 timeout 被杀
   （白烧 2h 计费时长，锚定未执行，见 run #35）。
   已修复：等待时长仅当 ≤ 6h 才生效，否则一律立即执行（timeout 已放宽到 358 min）。
-- **MiniMax 报 402 insufficient balance**：M Plan 订阅余额耗尽或 key 失效，去 platform.minimax.cn/console/plan 检查；修好前 MiniMax 锚定不会生效。
 - **额度没扣（按量付费 / 报错）**：CI 里 headless 跑 Claude Code 是否被算作合规工具调用，智谱未明确。
   以控制台扣减为准；若不扣，本方案不成立，改用「通用按量 API」（见下）。
 

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       provider:
-        description: "Provider to anchor: glm or minimax"
+        description: "Provider to anchor (only glm is scheduled)"
         required: false
         default: "glm"
       slot:
@@ -43,23 +43,17 @@ jobs:
           # Hold until the anchor instant of THIS provider+slot, regardless of
           # when the run actually started.
           #
-          #   glm     slot a -> UTC 22:00 = Beijing 06:00  (window 06:00-11:00)
-          #   minimax slot a -> UTC 22:30 = Beijing 06:30  (window 06:30-11:30)
-          #   glm     slot b -> UTC 03:10 = Beijing 11:10  (window 11:10-16:10)
-          #   minimax slot b -> UTC 03:40 = Beijing 11:40  (window 11:40-16:40)
+          #   glm slot a -> UTC 22:00 = Beijing 06:00  (window 06:00-11:00)
+          #   glm slot b -> UTC 03:10 = Beijing 11:10  (window 11:10-16:10)
           #
-          # The 30-min stagger keeps the two 5h windows from expiring at the
-          # same time, and covers GLM's 14:00-18:00 peak window (2x credits)
-          # with MiniMax. provider+slot come from the dispatch inputs, so every
-          # trigger of the same target resolves to the same anchor instant and
-          # therefore to the same marker key.
+          # provider+slot come from the dispatch inputs, so every trigger of the
+          # same target resolves to the same anchor instant and therefore to the
+          # same marker key.
           provider="${DISPATCH_PROVIDER:-glm}"
           slot="${DISPATCH_SLOT:-a}"
           case "$provider/$slot" in
-            glm/a)     anchor_time="22:00:00" ;;
-            minimax/a) anchor_time="22:30:00" ;;
-            glm/b)     anchor_time="03:10:00" ;;
-            minimax/b) anchor_time="03:40:00" ;;
+            glm/a) anchor_time="22:00:00" ;;
+            glm/b) anchor_time="03:10:00" ;;
             *) echo "Unknown target '$provider/$slot'"; exit 1 ;;
           esac
           echo "Serving $provider slot $slot (anchor UTC $anchor_time)"
@@ -151,23 +145,6 @@ jobs:
             --dangerously-skip-permissions \
             --output-format text
           echo "GLM slot b anchor call done at $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')"
-
-      - name: anchor-ping-minimax
-        if: inputs.provider == 'minimax' && steps.marker.outputs.cache-hit != 'true'
-        env:
-          # M Plan (platform.minimax.cn subscription): https://api.minimax.cn/anthropic
-          # International (platform.minimax.io):        https://api.minimax.io/anthropic
-          # Keys are NOT interchangeable between the two platforms.
-          ANTHROPIC_BASE_URL: ${{ vars.MINIMAX_BASE_URL || 'https://api.minimax.cn/anthropic' }}
-          ANTHROPIC_AUTH_TOKEN: ${{ secrets.MINIMAX_API_KEY }}
-          ANTHROPIC_MODEL: ${{ vars.MINIMAX_MODEL || 'MiniMax-M3.1-Flash' }}
-          ANTHROPIC_SMALL_FAST_MODEL: ${{ vars.MINIMAX_MODEL || 'MiniMax-M3.1-Flash' }}
-          DISABLE_TELEMETRY: "1"
-        run: |
-          claude -p "Reply with exactly: ok" \
-            --dangerously-skip-permissions \
-            --output-format text
-          echo "MiniMax anchor call done at $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')"
 
       # Record the anchor BEFORE sending mail: quota is consumed by the
       # claude call above, so the marker must exist even if SMTP fails.
