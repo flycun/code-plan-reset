@@ -1,0 +1,14 @@
+[Unit]
+Description=GLM Code Plan anchor ping (slot %i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+Environment=HOME=/home/ubuntu
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/ubuntu
+ExecStart=/home/ubuntu/anchor-linux/anchor.sh %i
+TimeoutStartSec=300

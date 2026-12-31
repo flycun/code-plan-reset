@@ -1,0 +1,11 @@
+[Unit]
+Description=GLM Code Plan anchor slot b (Beijing 11:10)
+
+[Timer]
+OnCalendar=*-*-* 11:10:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=false
+Unit=glm-anchor@b.service
+
+[Install]
+WantedBy=timers.target

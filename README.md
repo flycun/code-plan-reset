@@ -79,6 +79,21 @@ Worker 4 个 cron 触发）。**现已移除，只保留 GLM 的两个 slot。**
 如需恢复：完整实现见 git 历史 commit `4c1b17f`（含 Worker 的 4 个 cron、workflow 的
 `anchor-ping-minimax` 步骤、双 provider 的 marker key）。
 
+## Linux 主时钟（systemd timer）+ Actions 备份（2026-12 起）
+
+GitHub hosted runner 虽然由 Worker 秒级 `workflow_dispatch` 触发，但 job 仍需等
+GitHub 分配 runner，高负载时会排队（实测 2026-12-31 slot a 排队 2h20m，实际 07:50 才
+消耗额度 → 窗口 A 延到 12:50 → 11:10 的 slot b 落在 A 内被吞 → 窗口 B 到 12:51 才由
+下一次消耗开启，重置点变成 17:51）。为根治该问题，新增 `anchor-linux/`：
+
+- 在公网 Ubuntu 24（用户 `ubuntu`）上用 **systemd timer** 每天北京 06:00 / 11:10
+  触发 `anchor.sh`，只做**最小 pi 调用**（`Reply with exactly: ok`）开窗，
+  不抓 Trending、不发邮件、不依赖 Worker/Actions。
+- 迟到 > 10 分钟跳过 + 本地 marker 去重（slot + 北京日期），防止 slot a 迟到侵占 slot b 窗口。
+- **GitHub Actions + Cloudflare Worker 保留作备份**，slot a 继续负责 Trending 抓取 + 邮件；
+  Linux 准点开窗后，Actions 即使迟到也只落在已开启窗口内，不会再拖偏重置点。
+- 部署细节（给 Linux 上的 agent 的执行手册）：见 [`anchor-linux/README.md`](anchor-linux/README.md)。
+
 ## 部署
 
 1. **新建公开仓库**（public 时 Actions 分钟免费；secrets 不会随代码泄露，安全无虞），把本目录推上去。
