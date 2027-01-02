@@ -22,6 +22,30 @@
 - 失败（退出码非 0 或输出无 `ok` 行）重试 1 次；失败不写 marker。
 - 日志：`journalctl -t glm-anchor`，同时追加到 `~/.local/state/glm-anchor/anchor.log`。
 
+## 为什么是 pi（而不是 SDK / Claude Code / curl）
+
+锚定动作只需要**一次最小的套餐调用**，但客户端的选择受两条硬约束：**智谱只认官方支持的客户端**
+（Usage Policy：仅限官方支持的工具，不支持的工具可能导致权益受限），以及**本机必须能跑它**。
+
+| 方案 | 实际是什么 | 体积 / 运行时（cloud-dev 实测） | 智谱是否认 | 结论 |
+|---|---|---|---|---|
+| **pi CLI（当前）** | 自包含发行版，`pi -p` headless | 包 171 MB + 自带 Node 22（203 MB） | ✅ 官方支持 | **采用** |
+| pi SDK | `import @earendil-works/pi-coding-agent` | **就是 pi 本体**（同一个 171 MB 包），另需系统 Node | ⚠️ 同包但 UA 不同 | 不能去掉 pi，只是换调用方式 |
+| Claude Code CLI | `npm i -g @anthropic-ai/claude-code` | 包 **281 MB**，要求 Node ≥ 22（Ubuntu 24 apt 源仅 18.19，需另装） | ✅（Actions 已验证） | 比 pi 更大，且 pi 仍需保留 |
+| curl 直连 | `POST /v1/messages` | 0 | ❌ 不在支持列表 | 额度可能不扣 → 锚定静默失效 |
+
+关键点：
+
+- **SDK ≠ 绕过 pi**。`@earendil-works/pi-coding-agent` 就是 pi 这个包本身，SDK 只是把它嵌进 Node 进程，
+  装了 SDK 等于装了 pi，还要再装 Node。
+- **换成 Claude Code 不省**。它比 pi 还大 110 MB，Ubuntu 24 自带源没有 Node 22；而 cloud-dev 上的 pi
+  另有用途（`~/.pi/agent/sessions/`），本来就要留着，换了只是两套并存。
+- **curl 的失败是静默的**。直连带不上客户端 UA，智谱风控大概率不把它算作套餐消耗——不报错、不扣额度、
+  窗口没开。合规性是这个方案成立的前提，没有先例就不值得赌。
+
+> GitHub Actions 侧用的是 Claude Code（`npm i -g @anthropic-ai/claude-code` → `claude -p`），
+> 与本目录的 pi 是**两个不同的官方客户端**，走同一端点、同一种 Bearer 认证。
+
 ## 部署步骤（Linux 上的 agent 按此执行）
 
 ### 1. 前置检查
